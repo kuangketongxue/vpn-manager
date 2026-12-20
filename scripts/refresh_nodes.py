@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""刷新 VPN 节点池：抓取公开免费节点 → TCP 探测 → sing-box 真实延迟测试 → 清洗 → 更新配置。
+
+用法:
+    python refresh_nodes.py                 # 完整流程
+    python refresh_nodes.py --dry-run       # 只抓取和探测，不写配置
+    python refresh_nodes.py --keep-freesocks  # 保留现有 FreeSocks 节点（默认保留）
+
+依赖: Python 3.8+，Hiddify 自带的 HiddifyCore.exe（路径见 EXE 变量）
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import parse_qs, urlparse
+
+VPN_DIR = os.path.join(os.environ["USERPROFILE"], ".workbuddy", "vpn")
+CONFIG = os.path.join(VPN_DIR, "config.json")
+EXE = r"C:\Program Files\Hiddify\HiddifyCore.exe"
+
+# 公开免费节点源（fallback 顺序）
+SOURCES = [
+    ("passionsu", "https://gh-proxy.com/https://raw.githubusercontent.com/passionsu-su/free-nodes/main/shadowrocket/sub.txt"),
+    ("clashfree", "https://clashfree.cc/sub/v2ray.txt"),
+]
+
+
+def fetch(url, timeout=30):
+    """下载订阅内容，返回解码后的文本。"""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    try:
+        return base64.b64decode(raw).decode("utf-8", errors="ignore")
+    except Exception:
+        return raw.decode("utf-8", errors="ignore")
+
+
+def parse_links(text):
+    """解析 vmess:// / vless:// / trojan:// 链接。"""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("vmess://"):
+            try:
+                b = line[8:]
+                b += "=" * (-len(b) % 4)
+                d = json.loads(base64.b64decode(b).decode("utf-8", errors="ignore"))
+                if d.get("add") and d.get("port"):
+                    out.append({"type": "vmess", "server": d["add"], "port": int(d["port"]),
+                                "name": d.get("ps", ""), "extra": d})
+            except Exception:
+                pass
+        elif re.match(r"^(vless|trojan)://", line):
+            try:
+                u = urlparse(line)
+                if u.hostname and u.port:
+                    out.append({"type": u.scheme, "server": u.hostname, "port": u.port,
+                                "name": u.fragment or "", "raw": line})
+            except Exception:
+                pass
+    return out
+
+
+def dedup(nodes):
+    seen, out = set(), []
+    for n in nodes:
+        k = (n["type"], n["server"], n["port"])
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(n)
+    return out
+
+
+def tcp_alive(nodes, workers=120, timeout=3):
+    def check(n):
+        try:
+            s = socket.create_connection((n["server"], n["port"]), timeout=timeout)
+            s.close()
+            return n, True
+        except Exception:
+            return n, False
+
+    alive = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for f in as_completed([ex.submit(check, n) for n in nodes]):
+            n, ok = f.result()
+            if ok:
+                alive.append(n)
+    return alive
+
+
+def build_outbound(n, tag):
+    """把节点转成 sing-box outbound。"""
+    if n["type"] == "vmess":
+        d = n["extra"]
+        o = {"type": "vmess", "tag": tag, "server": n["server"], "server_port": n["port"],
+             "uuid": d.get("id", ""), "security": d.get("scy", "auto") or "auto",
+             "alter_id": int(d.get("aid", 0) or 0)}
+        net = (d.get("net") or "").lower()
+        tls = (d.get("tls") or "").lower()
+        if tls in ("tls", "reality"):
+            o["tls"] = {"enabled": True, "server_name": d.get("sni") or n["server"]}
+            if tls == "reality" and d.get("pbk"):
+                o["tls"]["reality"] = {"enabled": True, "public_key": d["pbk"], "short_id": d.get("sid", "")}
+        if net == "ws":
+            o["transport"] = {"type": "ws", "path": d.get("path", "/"),
+                              "headers": {"Host": d.get("host", "") or n["server"]}}
+        elif net == "grpc":
+            o["transport"] = {"type": "grpc", "service_name": d.get("path", "")}
+        return o
+
+    if n["type"] == "vless":
+        u = urlparse(n["raw"])
+        q = parse_qs(u.query)
+        o = {"type": "vless", "tag": tag, "server": n["server"], "server_port": n["port"],
+             "uuid": u.username}
+        sec = q.get("security", [""])[0]
+        if sec in ("tls", "reality"):
+            o["tls"] = {"enabled": True, "server_name": q.get("sni", [""])[0] or n["server"]}
+            if sec == "reality":
+                o["tls"]["reality"] = {"enabled": True, "public_key": q.get("pbk", [""])[0],
+                                       "short_id": q.get("sid", [""])[0]}
+        t = q.get("type", [""])[0]
+        if t == "ws":
+            o["transport"] = {"type": "ws", "path": q.get("path", ["/"])[0],
+                              "headers": {"Host": q.get("host", [""])[0] or n["server"]}}
+        elif t == "grpc":
+            o["transport"] = {"type": "grpc", "service_name": q.get("serviceName", [""])[0]}
+        return o
+
+    return None
+
+
+def probe_delays(outbounds, chunk=30, wait=50):
+    """分批启动 sing-box 实例做真实延迟探测，返回 [(delay_ms, outbound, name)]。"""
+    results = []
+    procs = []
+    with tempfile.TemporaryDirectory() as td:
+        for bi in range(0, len(outbounds), chunk):
+            batch = outbounds[bi:bi + chunk]
+            outs = []
+            for j, (o, nm) in enumerate(batch):
+                oo = dict(o)
+                oo["tag"] = f"b{bi}n{j}"
+                outs.append(oo)
+            cfg = {
+                "log": {"level": "warn", "output": f"p-{bi}.log"},
+                "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 18400 + bi}],
+                "outbounds": [
+                    {"type": "urltest", "tag": "auto", "outbounds": [x["tag"] for x in outs],
+                     "url": "http://www.gstatic.com/generate_204", "interval": "10s", "tolerance": 50},
+                    *outs, {"type": "direct", "tag": "direct"},
+                ],
+                "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{19400 + bi}", "secret": ""}},
+            }
+            cfg_path = os.path.join(td, f"p-{bi}.json")
+            json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), ensure_ascii=False)
+            p = subprocess.Popen([EXE, "srun", "-c", os.path.basename(cfg_path)], cwd=td,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            procs.append((bi, p, batch))
+        print(f"  启动 {len(procs)} 批探测，等待 {wait}s ...")
+        time.sleep(wait)
+        for bi, p, batch in procs:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{19400 + bi}/proxies", timeout=8) as r:
+                    d = json.load(r)
+                for name, info in d.get("proxies", {}).items():
+                    if not name.startswith(f"b{bi}n"):
+                        continue
+                    hist = info.get("history") or []
+                    delay = hist[-1].get("delay", 0) if hist else 0
+                    if delay:
+                        idx = int(name.split("n")[1])
+                        results.append({"delay": delay, "out": batch[idx][0], "name": batch[idx][1]})
+            except Exception:
+                pass
+        for _, p, _ in procs:
+            p.terminate()
+        time.sleep(2)
+        for _, p, _ in procs:
+            if p.poll() is None:
+                p.kill()
+    results.sort(key=lambda x: x["delay"])
+    return results
+
+
+BAD_NAME_RE = re.compile(
+    r"🇨🇳|中国|China|CN_|🇭🇰|香港|🇹🇼|台湾|hos_dokng|dokng|免费|剩余|到期|机场|加群|订阅|Website|Telegram|@|ProxyPool"
+)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--max-nodes", type=int, default=60)
+    ap.add_argument("--max-delay", type=int, default=500)
+    args = ap.parse_args()
+
+    print("1/5 抓取订阅...")
+    all_nodes = []
+    for name, url in SOURCES:
+        try:
+            text = fetch(url)
+            ns = parse_links(text)
+            print(f"  {name}: {len(ns)} 节点")
+            all_nodes.extend(ns)
+        except Exception as e:
+            print(f"  {name}: 失败 {type(e).__name__}")
+    nodes = dedup(all_nodes)
+    if not nodes:
+        print("没有抓到任何节点，退出。")
+        sys.exit(1)
+
+    print(f"2/5 TCP 探测 {len(nodes)} 个节点...")
+    alive = tcp_alive(nodes)
+    print(f"  TCP 通: {len(alive)}")
+
+    print("3/5 构造配置...")
+    cands = []
+    for i, n in enumerate(alive):
+        o = build_outbound(n, f"x{i}")
+        if o:
+            cands.append((o, n["name"][:50]))
+    print(f"  可构造: {len(cands)}")
+
+    print("4/5 真实延迟探测...")
+    results = probe_delays(cands)
+    clean = [r for r in results if r["delay"] <= args.max_delay and not BAD_NAME_RE.search(r["name"])]
+    clean = clean[: args.max_nodes]
+    print(f"  探测成功 {len(results)}，清洗后保留 {len(clean)}")
+
+    if not clean:
+        print("没有可用节点，保持原配置不变。")
+        sys.exit(1)
+
+    print("5/5 更新配置...")
+    if args.dry_run:
+        for r in clean[:10]:
+            print(f"  [dry-run] {r['delay']:4d}ms {r['name'][:40]}")
+        return
+
+    old = json.load(open(CONFIG, encoding="utf-8"))
+    # 保留原有 FreeSocks 节点
+    keep = [o for o in old["outbounds"] if o.get("type") == "vless"]
+    outs = []
+    for i, r in enumerate(clean):
+        o = dict(r["out"])
+        o["tag"] = f"n{i}"
+        outs.append(o)
+    all_nodes_out = outs + keep
+    old["outbounds"] = [
+        {"type": "urltest", "tag": "auto", "outbounds": [o["tag"] for o in all_nodes_out],
+         "url": "http://www.gstatic.com/generate_204", "interval": "10s", "tolerance": 50},
+        *all_nodes_out,
+        {"type": "direct", "tag": "direct"},
+    ]
+    json.dump(old, open(CONFIG, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"  已写入 {CONFIG}（{len(all_nodes_out)} 节点）")
+    print("  重启代理生效：先停掉旧进程，再双击 start-vpn.bat")
+
+
+if __name__ == "__main__":
+    main()
