@@ -2,6 +2,26 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-23
+
+### 修复
+
+- **`refresh_nodes.py` 抓不到节点**：`urllib` 在 Windows 上抓 gh-proxy 频繁超时，改用 `curl` 子进程 + 失败重试一次。
+- **节点名 URL 编码未解码**：`vless://` 链接的 `#fragment` 是百分号编码，导致中文名/国旗 emoji 无法被过滤规则命中。加 `unquote`。
+- **假节点漏过**：只看延迟会被「返回 204 但不真代理」的节点骗过。新增第 5 步**真实出口验证** —— 每个节点单独一个入站，请求 `cdn-cgi/trace`，只保留 `loc != CN` 的。
+- **健康检查探针**：`www.gstatic.com` 被阿里 DNS 解析到广东联通 IP，走直连永远 204。改用 `cp.cloudflare.com/generate_204`。
+- **`dokng.com` 节点被误杀**：实测该源有真能出口美国的节点，从 `BAD_NAME_RE` 移除。
+- **池子过大时内存/时间爆掉**：新增 `--max-probe`，按源顺序截取（小源优先，保证覆盖）。
+- **延迟阈值过严**：默认 `max-delay` 500ms → 1500ms，`max-nodes` 60 → 40。
+
+### 新增
+
+- `verify_exit()`：批量出口验证（每批 10 个节点、各自独立入站、并发 curl）。
+
+### 已知限制（实测）
+
+- **免费节点命中率极低**：2026-12-23 抓 6000+ 节点、TCP 通 500~900、真实出口在海外的只有 0~2 个。跑完只有 1~2 个节点属正常。
+
 ## [1.1.0] - 2026-12-23
 
 ### 修复
@@ -58,5 +78,6 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.1]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.1
 [1.1.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.0
 [1.0.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.0.0

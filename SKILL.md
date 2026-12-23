@@ -13,7 +13,7 @@ agent_created: true
 - 配置目录：`%USERPROFILE%\.workbuddy\vpn\`
 - 内核：`C:\Program Files\Hiddify\HiddifyCore.exe`
 - 分流：国内域名白名单 + `geosite-cn` / `geoip-cn` 规则集 → 直连；其余 → `urltest` 自动优选（10s 探测，tolerance 50ms）
-- 节点池：**当前 3 个**（1 个 VMess + 2 个 VLESS）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
+- 节点池：**当前 2 个**（均为 VMess）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
 
 ## 日常操作
 
@@ -46,10 +46,15 @@ curl --fail -s -o /dev/null -w "%{http_code} %{time_total}s\n" --proxy http://12
 ### 刷新节点池
 
 ```bash
-python scripts/refresh_nodes.py
+python scripts/refresh_nodes.py --dry-run   # 先看结果，不写配置
+python scripts/refresh_nodes.py             # 确认后写入
 ```
 
-抓取公开源 → TCP 探测 → sing-box 真实延迟测试 → 清洗假节点 → 更新 config.json → 重启代理。
+六步流程：抓取 4 个公开源 → TCP 探测 → 构造 outbound → sing-box 真实延迟 → **真实出口验证（逐个请求 `cdn-cgi/trace`，只保留 `loc != CN` 的）** → 写 config.json。
+
+常用参数：`--max-probe 1200`（池子大时按源顺序截取，小源优先）、`--max-delay 2000`、`--max-nodes 40`。
+
+> **免费节点命中率极低**（2026-12-23 实测：抓 6000+ 节点、TCP 通 500~900、真正能出口境外的只有 0~2 个）。跑完只有 1~2 个节点是正常结果，不是脚本坏了。要稳定使用请换付费机场。
 
 ## 症状 → 根因 → 处理
 

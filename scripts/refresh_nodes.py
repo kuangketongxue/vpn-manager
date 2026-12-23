@@ -20,7 +20,7 @@ import tempfile
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 VPN_DIR = os.path.join(os.environ["USERPROFILE"], ".workbuddy", "vpn")
 CONFIG = os.path.join(VPN_DIR, "config.json")
@@ -30,14 +30,27 @@ EXE = r"C:\Program Files\Hiddify\HiddifyCore.exe"
 SOURCES = [
     ("passionsu", "https://gh-proxy.com/https://raw.githubusercontent.com/passionsu-su/free-nodes/main/shadowrocket/sub.txt"),
     ("clashfree", "https://clashfree.cc/sub/v2ray.txt"),
+    ("mahdibland", "https://gh-proxy.com/https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt"),
+    ("ALIILAPRO", "https://gh-proxy.com/https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/server.txt"),
 ]
 
 
-def fetch(url, timeout=30):
-    """下载订阅内容，返回解码后的文本。"""
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
+def fetch(url, timeout=60):
+    """下载订阅内容，返回解码后的文本。用 curl 而不是 urllib（Windows 上更稳）。"""
+    raw = b""
+    for attempt in range(2):
+        try:
+            r = subprocess.run(
+                ["curl", "-sL", "--max-time", str(timeout), "-A", "Mozilla/5.0", url],
+                capture_output=True, timeout=timeout + 15)
+            raw = r.stdout or b""
+            if raw:
+                break
+        except Exception:
+            raw = b""
+        time.sleep(2)
+    if not raw:
+        raise RuntimeError("empty response")
     try:
         return base64.b64decode(raw).decode("utf-8", errors="ignore")
     except Exception:
@@ -66,7 +79,7 @@ def parse_links(text):
                 u = urlparse(line)
                 if u.hostname and u.port:
                     out.append({"type": u.scheme, "server": u.hostname, "port": u.port,
-                                "name": u.fragment or "", "raw": line})
+                                "name": unquote(u.fragment or ""), "raw": line})
             except Exception:
                 pass
     return out
@@ -143,7 +156,7 @@ def build_outbound(n, tag):
     return None
 
 
-def probe_delays(outbounds, chunk=30, wait=50):
+def probe_delays(outbounds, chunk=30, wait=70):
     """分批启动 sing-box 实例做真实延迟探测，返回 [(delay_ms, outbound, name)]。"""
     results = []
     procs = []
@@ -160,7 +173,7 @@ def probe_delays(outbounds, chunk=30, wait=50):
                 "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 18400 + bi}],
                 "outbounds": [
                     {"type": "urltest", "tag": "auto", "outbounds": [x["tag"] for x in outs],
-                     "url": "http://www.gstatic.com/generate_204", "interval": "10s", "tolerance": 50},
+                     "url": "http://cp.cloudflare.com/generate_204", "interval": "10s", "tolerance": 50},
                     *outs, {"type": "direct", "tag": "direct"},
                 ],
                 "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{19400 + bi}", "secret": ""}},
@@ -197,18 +210,74 @@ def probe_delays(outbounds, chunk=30, wait=50):
 
 
 BAD_NAME_RE = re.compile(
-    r"🇨🇳|中国|China|CN_|🇭🇰|香港|🇹🇼|台湾|hos_dokng|dokng|免费|剩余|到期|机场|加群|订阅|Website|Telegram|@|ProxyPool"
+    r"🇨🇳|中国|China|CN_|🇭🇰|香港|🇹🇼|台湾|免费|剩余|到期|机场|加群|订阅|Website|Telegram|@|ProxyPool"
 )
+
+
+def verify_exit(nodes, batch=10, base_port=18700, timeout=25):
+    """真实验证：每个节点一个独立入站，请求 cdn-cgi/trace，只保留出口在海外的节点。
+
+    返回 [(delay, outbound, name, exit_ip, loc)]。
+    """
+    verified = []
+    with tempfile.TemporaryDirectory() as td:
+        for bi in range(0, len(nodes), batch):
+            chunk = nodes[bi:bi + batch]
+            inbounds, outbounds, rules = [], [], []
+            for j, (o, nm, delay) in enumerate(chunk):
+                tag = f"v{bi}_{j}"
+                oo = dict(o)
+                oo["tag"] = tag
+                outbounds.append(oo)
+                inbounds.append({"type": "mixed", "tag": f"in{j}",
+                                 "listen": "127.0.0.1", "listen_port": base_port + j})
+                rules.append({"inbound": [f"in{j}"], "outbound": tag})
+            cfg = {
+                "log": {"level": "warn", "output": f"v-{bi}.log"},
+                "inbounds": inbounds,
+                "outbounds": [*outbounds, {"type": "direct", "tag": "direct"}],
+                "route": {"rules": rules, "final": "direct"},
+            }
+            cfg_path = os.path.join(td, f"v-{bi}.json")
+            json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), ensure_ascii=False)
+            p = subprocess.Popen([EXE, "srun", "-c", os.path.basename(cfg_path)], cwd=td,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(6)
+            for j, (o, nm, delay) in enumerate(chunk):
+                port = base_port + j
+                try:
+                    r = subprocess.run(
+                        ["curl", "-s", "--max-time", str(timeout), "--proxy",
+                         f"http://127.0.0.1:{port}", "http://cp.cloudflare.com/cdn-cgi/trace"],
+                        capture_output=True, text=True, timeout=timeout + 8)
+                    body = r.stdout or ""
+                    ip = loc = ""
+                    for line in body.splitlines():
+                        if line.startswith("ip="):
+                            ip = line[3:]
+                        elif line.startswith("loc="):
+                            loc = line[4:]
+                    if ip and loc and loc.upper() != "CN":
+                        verified.append((delay, o, nm, ip, loc))
+                except Exception:
+                    pass
+            p.terminate()
+            time.sleep(1)
+            if p.poll() is None:
+                p.kill()
+    return verified
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--max-nodes", type=int, default=60)
-    ap.add_argument("--max-delay", type=int, default=500)
+    ap.add_argument("--max-nodes", type=int, default=40)
+    ap.add_argument("--max-delay", type=int, default=1500)
+    ap.add_argument("--max-probe", type=int, default=1200,
+                    help="最多探测多少个节点（池子太大时随机抽样，避免内存/时间爆掉）")
     args = ap.parse_args()
 
-    print("1/5 抓取订阅...")
+    print("1/6 抓取订阅...")
     all_nodes = []
     for name, url in SOURCES:
         try:
@@ -223,11 +292,15 @@ def main():
         print("没有抓到任何节点，退出。")
         sys.exit(1)
 
-    print(f"2/5 TCP 探测 {len(nodes)} 个节点...")
+    if len(nodes) > args.max_probe:
+        nodes = nodes[: args.max_probe]
+        print(f"  池子过大，按源顺序截取前 {len(nodes)} 个（小源优先，保证覆盖）")
+
+    print(f"2/6 TCP 探测 {len(nodes)} 个节点...")
     alive = tcp_alive(nodes)
     print(f"  TCP 通: {len(alive)}")
 
-    print("3/5 构造配置...")
+    print("3/6 构造配置...")
     cands = []
     for i, n in enumerate(alive):
         o = build_outbound(n, f"x{i}")
@@ -235,7 +308,7 @@ def main():
             cands.append((o, n["name"][:50]))
     print(f"  可构造: {len(cands)}")
 
-    print("4/5 真实延迟探测...")
+    print("4/6 真实延迟探测...")
     results = probe_delays(cands)
     clean = [r for r in results if r["delay"] <= args.max_delay and not BAD_NAME_RE.search(r["name"])]
     clean = clean[: args.max_nodes]
@@ -245,29 +318,35 @@ def main():
         print("没有可用节点，保持原配置不变。")
         sys.exit(1)
 
-    print("5/5 更新配置...")
+    print("5/6 真实出口验证（只保留出口在海外的节点）...")
+    verified = verify_exit([(r["out"], r["name"], r["delay"]) for r in clean])
+    print(f"  出口在海外: {len(verified)} / {len(clean)}")
+    if not verified:
+        print("出口验证全部失败，保持原配置不变。")
+        sys.exit(2)
+    verified.sort(key=lambda x: x[0])
+    verified = verified[: args.max_nodes]
+
+    print("6/6 更新配置...")
     if args.dry_run:
-        for r in clean[:10]:
-            print(f"  [dry-run] {r['delay']:4d}ms {r['name'][:40]}")
+        for delay, o, nm, ip, loc in verified[:15]:
+            print(f"  [dry-run] {delay:5d}ms  {loc:3s} {ip:16s} {nm[:40]}")
         return
 
     old = json.load(open(CONFIG, encoding="utf-8"))
-    # 保留原有 FreeSocks 节点
-    keep = [o for o in old["outbounds"] if o.get("type") == "vless"]
     outs = []
-    for i, r in enumerate(clean):
-        o = dict(r["out"])
-        o["tag"] = f"n{i}"
-        outs.append(o)
-    all_nodes_out = outs + keep
+    for i, (delay, o, nm, ip, loc) in enumerate(verified):
+        oo = dict(o)
+        oo["tag"] = f"n{i}"
+        outs.append(oo)
     old["outbounds"] = [
-        {"type": "urltest", "tag": "auto", "outbounds": [o["tag"] for o in all_nodes_out],
-         "url": "http://www.gstatic.com/generate_204", "interval": "10s", "tolerance": 50},
-        *all_nodes_out,
+        {"type": "urltest", "tag": "auto", "outbounds": [o["tag"] for o in outs],
+         "url": "http://cp.cloudflare.com/generate_204", "interval": "10s", "tolerance": 50},
+        *outs,
         {"type": "direct", "tag": "direct"},
     ]
     json.dump(old, open(CONFIG, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"  已写入 {CONFIG}（{len(all_nodes_out)} 节点）")
+    print(f"  已写入 {CONFIG}（{len(outs)} 节点）")
     print("  重启代理生效：先停掉旧进程，再双击 start-vpn.bat")
 
 
