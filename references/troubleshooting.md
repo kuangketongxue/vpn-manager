@@ -10,11 +10,14 @@ netstat -ano | grep "18096" | grep LISTENING
 curl -s -o /dev/null -w "baidu: %{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 https://www.baidu.com
 
 # 3. 通过代理访问国外（应该 <3s，走代理）
-curl -s -o /dev/null -w "youtube: %{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 https://www.youtube.com/generate_204
+#    必须带 --fail：HTTP 502 也会让 curl 退出码为 0，不加会误判成「通」
+curl --fail -s -o /dev/null -w "cloudflare: %{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 http://cp.cloudflare.com/cdn-cgi/trace
 
 # 4. 出口 IP（应该显示境外）
 curl -s --proxy http://127.0.0.1:18096 https://myip.ipip.net
 ```
+
+> **不要用 `www.gstatic.com/generate_204` 做验证**：它被阿里 DNS（223.5.5.5）解析到 58.254.137.226（广东联通），命中 `geoip-cn` 走直连，**节点全死也永远返回 204**，会给出「代理正常」的假结论。
 
 ## 症状对照表
 
@@ -76,12 +79,22 @@ ENABLE_DEPRECATED_LEGACY_DNS_ADDRESS_FILTER=true
 
 **处理**：`refresh_nodes.py` 已经做了名称过滤（排除 🇨🇳/香港/台湾/广告关键词）+ 真实延迟探测双保险。
 
+### 8. 启动脚本报 `proxy failed to start`，但代理进程其实在跑
+
+**根因**：旧版 `start-vpn.bat` 只等 9 秒（`ping -n 9`）就查端口。冷启动要加载 137MB 的 `hiddify-core.dll` 加两个 `.srs` 规则集，经常超过 9 秒 → 误报失败 → 提前 `exit /b 1` → **系统代理根本没被打开**。
+
+**判据（两条同时成立）**：
+- `netstat -ano | grep 18096` 能看到 `LISTENING`（进程活着）
+- 系统代理 `ProxyEnable` 为 `0`（脚本走了 error 分支，没执行开代理那一步）
+
+**处理**：用新版 `start-vpn.bat`（最多轮询 60 秒 + 真实连通性验证）。退出码 `0` 成功并已开系统代理、`1` 端口没起来、`2` 端口在听但节点全死（已自动关闭系统代理）。
+
 ## 关键文件位置
 
 | 路径 | 说明 |
 |---|---|
 | `%USERPROFILE%\.workbuddy\vpn\` | VPN 配置目录 |
-| `%USERPROFILE%\.workbuddy\vpn\config.json` | sing-box 配置（39 节点） |
+| `%USERPROFILE%\.workbuddy\vpn\config.json` | sing-box 配置（当前 3 节点） |
 | `%USERPROFILE%\.workbuddy\vpn\vpn.log` | 运行日志（看节点失败原因） |
 | `%USERPROFILE%\Desktop\启动VPN.bat` | 桌面启动入口 |
 | `%USERPROFILE%\Desktop\关闭VPN.bat` | 桌面关闭入口 |

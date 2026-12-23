@@ -2,6 +2,20 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-23
+
+### 修复
+
+- **启动脚本误报 `proxy failed to start`**：旧脚本只等 9 秒查端口，冷启动（137MB 核心 + 两个规则集）常超时，且失败时提前退出导致**系统代理没被打开**。改为最多轮询 60 秒，新增真实连通性验证；验证失败自动回滚 `ProxyEnable=0`。退出码 `0` 成功 / `1` 端口没起 / `2` 节点全死。
+- **验证命令假阳性**：`www.gstatic.com/generate_204` 被阿里 DNS 解析到广东联通 IP（58.254.137.226），命中 `geoip-cn` 走直连，**节点全死也永远返回 204**。改用 `cp.cloudflare.com/cdn-cgi/trace` 并加 `--fail`（HTTP 502 也会让 curl 退出码为 0）。
+- **文档过期**：节点池说明从「39 个」更正为实际 3 个（1 VMess + 2 VLESS）。
+- **`config.json` 去重**：`route.rules` 里 `rule_set: [geosite-cn, geoip-cn] → direct` 重复两段，删掉一段。
+
+### 新增
+
+- `SKILL.md` 症状表新增 2 条：脚本报 `failed to start` 但进程在跑、端口在监听但 curl 返回 502
+- 关键约束新增 3 条：gstatic 不能做验证探针、端口在监听 ≠ 节点可用、改完 `config.json` 必须重启进程
+
 ## [1.0.0] - 2026-12-20
 
 ### 新增
@@ -44,4 +58,5 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.0
 [1.0.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.0.0

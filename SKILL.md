@@ -13,7 +13,7 @@ agent_created: true
 - 配置目录：`%USERPROFILE%\.workbuddy\vpn\`
 - 内核：`C:\Program Files\Hiddify\HiddifyCore.exe`
 - 分流：国内域名白名单 + `geosite-cn` / `geoip-cn` 规则集 → 直连；其余 → `urltest` 自动优选（10s 探测，tolerance 50ms）
-- 节点池：39 个（37 VMess 公开免费节点 + 2 FreeSocks VLESS）
+- 节点池：**当前 3 个**（1 个 VMess + 2 个 VLESS）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
 
 ## 日常操作
 
@@ -37,8 +37,11 @@ taskkill //PID <pid> //F
 ```bash
 netstat -ano | grep "18096" | grep LISTENING
 curl -s -o /dev/null -w "%{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 https://www.bilibili.com
-curl -s -o /dev/null -w "%{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 https://www.youtube.com/generate_204
+# 必须带 --fail：HTTP 502 也会让 curl 退出码为 0，不加会误判成「通」
+curl --fail -s -o /dev/null -w "%{http_code} %{time_total}s\n" --proxy http://127.0.0.1:18096 http://cp.cloudflare.com/cdn-cgi/trace
 ```
+
+> 不要用 `www.gstatic.com/generate_204` 做验证：它被阿里 DNS 解析到广东联通 IP，命中 geoip-cn 走直连，节点全死也永远返回 204（假阳性）。
 
 ### 刷新节点池
 
@@ -58,6 +61,8 @@ python scripts/refresh_nodes.py
 | 脚本报「不是内部或外部命令」 | bat 编码问题（UTF-8 中文被 GBK 误读） | 重写为纯 ASCII 无 BOM |
 | 关掉 cmd 窗口后代理消失 | 用了 `start /b`（cmd 子进程） | 必须用 `run-hidden.vbs`（WScript.Shell.Run 独立进程） |
 | 代理进程无故退出 | 免费节点波动或 core 异常 | 重启；长期方案是拉起 `watchdog.ps1` |
+| 脚本报 `proxy failed to start`，但进程其实在跑 | 旧脚本只等 9 秒查端口，冷启动（137MB 核心 + 规则集）常超过；失败时提前退出，**系统代理没被打开** | 用新版 `start-vpn.bat`（最多等 60 秒 + 真实连通性验证）；先 `netstat` 确认端口是否已在监听 |
+| 端口在监听，但 curl 返回 **502** | 节点全死，urltest 没有可用出站 | `refresh_nodes.py` 刷新节点池后重启进程 |
 
 ## 关键约束（踩过的坑）
 
@@ -68,12 +73,15 @@ python scripts/refresh_nodes.py
 5. **免费节点必须 TCP + 协议握手双测** —— 只看 TCP 会被假节点坑（如中国北京节点延迟最低但代理不通）
 6. **WARP 红线** —— 永远不对本机 WARP 做连接操作，会导致整机断网（见 `MEMORY.md`）
 7. **系统代理开启时代理挂掉 = 断网** —— 交付前必须告诉用户怎么一键恢复
+8. **验证探针不能用 gstatic** —— `www.gstatic.com` 被阿里 DNS 解析到广东联通 IP，走直连永远 204，节点全死也显示「通」；用 `cp.cloudflare.com` 并加 `--fail`
+9. **端口在监听 ≠ 节点可用** —— 只查端口会给出「启动成功」的假象，必须做一次真实境外请求
+10. **改完 config.json 必须重启进程** —— 运行中的进程不热加载配置
 
 ## 文件清单
 
 | 文件 | 作用 |
 |---|---|
-| `config.json` | sing-box 配置：39 节点 + urltest 优选 + 国内直连分流 + DNS |
+| `config.json` | sing-box 配置：urltest 优选 + 国内直连分流 + DNS（当前 3 节点） |
 | `geosite-cn.srs` | 国内域名规则集（本地，42KB） |
 | `geoip-cn.srs` | 国内 IP 规则集（本地，73KB） |
 | `start-vpn.bat` / `stop-vpn.bat` | 开关脚本（纯 ASCII） |
