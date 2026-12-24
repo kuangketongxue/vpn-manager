@@ -13,7 +13,7 @@ agent_created: true
 - 配置目录：`%USERPROFILE%\.workbuddy\vpn\`
 - 内核：`C:\Program Files\Hiddify\HiddifyCore.exe`
 - 分流：国内域名白名单 + `geosite-cn` / `geoip-cn` 规则集 → 直连；其余 → `urltest` 自动优选（10s 探测，tolerance 50ms）
-- 节点池：**当前 2 个**（均为 VMess）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
+- 节点池：**数量以 `config.json` 为准**（节点每天变，不写死）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
 
 ## 日常操作
 
@@ -54,7 +54,7 @@ python scripts/refresh_nodes.py             # 确认后写入
 
 常用参数：`--max-probe 1200`（池子大时按源顺序截取，小源优先）、`--max-delay 2000`、`--max-nodes 40`。
 
-> **免费节点命中率极低**（2026-12-23 实测：抓 6000+ 节点、TCP 通 500~900、真正能出口境外的只有 0~2 个）。跑完只有 1~2 个节点是正常结果，不是脚本坏了。要稳定使用请换付费机场。
+> **免费节点命中率极低**：2026-12-23 抓 6000+ 节点、出口可用 0~2 个；2026-12-24 抓 11000+ 节点、出口可用 7 个。跑完只剩几个是正常结果，不是脚本坏了。要稳定使用请换付费机场。
 
 ## 症状 → 根因 → 处理
 
@@ -65,7 +65,7 @@ python scripts/refresh_nodes.py             # 确认后写入
 | B站/视频播不了 | 分流规则失效 | 检查 `geosite-cn.srs` / `geoip-cn.srs` 是否存在；检查 config.json 里 `rule_set` 路径 |
 | 脚本报「不是内部或外部命令」 | bat 编码问题（UTF-8 中文被 GBK 误读） | 重写为纯 ASCII 无 BOM |
 | 关掉 cmd 窗口后代理消失 | 用了 `start /b`（cmd 子进程） | 必须用 `run-hidden.vbs`（WScript.Shell.Run 独立进程） |
-| 代理进程无故退出 | 免费节点波动或 core 异常 | 重启；长期方案是拉起 `watchdog.ps1` |
+| 代理进程无故退出（端口空着、系统代理也关着） | 免费节点波动或 core 异常；**`watchdog.ps1` 默认没在运行**，所以没人拉起 | 双击 `启动VPN.bat` 重启；要自动守护就把 `watchdog.ps1` 设成开机自启 |
 | 脚本报 `proxy failed to start`，但进程其实在跑 | 旧脚本只等 9 秒查端口，冷启动（137MB 核心 + 规则集）常超过；失败时提前退出，**系统代理没被打开** | 用新版 `start-vpn.bat`（最多等 60 秒 + 真实连通性验证）；先 `netstat` 确认端口是否已在监听 |
 | 端口在监听，但 curl 返回 **502** | 节点全死，urltest 没有可用出站 | `refresh_nodes.py` 刷新节点池后重启进程 |
 

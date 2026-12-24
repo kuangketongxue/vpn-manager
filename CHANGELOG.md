@@ -2,6 +2,14 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2] - 2026-12-24
+
+### 修复
+
+- **文档写死节点数导致天天过期**：`SKILL.md` / `README.md` 原写「当前 2 个」，节点每天变，改一次过期一次。改为「数量以 `config.json` 为准」，不再写死。
+- **补充真实命中率数据**：12-23 抓 6000+ 出口可用 0~2；12-24 抓 11000+ 出口可用 7。
+- **症状表补全**：「代理进程无故退出」明确 `watchdog.ps1` **默认没在运行**，需要时设开机自启——这是「又连不上」反复出现的结构性原因。
+
 ## [1.1.1] - 2026-12-23
 
 ### 修复
@@ -78,6 +86,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.2]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.2
 [1.1.1]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.1
 [1.1.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.0
 [1.0.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.0.0
