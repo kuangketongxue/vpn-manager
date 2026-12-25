@@ -2,6 +2,13 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5] - 2026-12-25
+
+### 新增
+
+- 关键约束第 12 条：**判断节点死活必须 TCP + TLS + 真出口三层都测**。2026-12-25 实测 FreeSocks 两个节点：TCP 3/5、TLS 3/3、真出口 2/2 —— 三层结论完全不同。只测 TCP 会误判（本轮连判错两次）。
+- 关键约束第 13 条：`subprocess` 调 `taskkill` 不要捕获输出（GBK 编码会抛 `UnicodeDecodeError`）。
+
 ## [1.1.4] - 2026-12-25
 
 ### 修复
@@ -103,6 +110,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.5]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.5
 [1.1.4]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.4
 [1.1.3]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.3
 [1.1.2]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.2

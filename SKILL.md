@@ -82,6 +82,8 @@ python scripts/refresh_nodes.py             # 确认后写入
 9. **端口在监听 ≠ 节点可用** —— 只查端口会给出「启动成功」的假象，必须做一次真实境外请求
 10. **改完 config.json 必须重启进程** —— 运行中的进程不热加载配置
 11. **沙箱内启动代理只能用 ShellExecute** —— `cscript run-hidden.vbs` 会被判 LOLBin 拦截；`subprocess.Popen` 加 `DETACHED_PROCESS` 会让进程卡在 2MB 内存、端口永不监听、日志不写。正解是 `ctypes.windll.shell32.ShellExecuteW(None, "open", EXE, "srun -c config.json", VPN, 0)`（SW_HIDE），2 秒端口就监听。用户自己双击 `start-vpn.bat` 不受此限（沙箱外 `reg add` 正常）
+12. **判断节点死活必须三层都测，缺一层就会误判** —— 顺序：① TCP 连接 → ② TLS 握手（`curl https://<域名>/`，看 `time_appconnect` 是否 >0）→ ③ 起临时实例请求 `cp.cloudflare.com/cdn-cgi/trace`，确认 `loc != CN`。只测 TCP 会把「TCP 通但 TLS 被阻断」的节点当活的；只凭 TCP 不通就判死，又会误杀「TLS 通但 TCP 探测被干扰」的节点。2026-12-25 实测 FreeSocks 两个节点：TCP 3/5、TLS 3/3、真出口 2/2 —— 三层结论完全不同
+13. **`subprocess` 调 `taskkill` 不要捕获输出** —— taskkill 输出是 GBK，`capture_output=True, text=True` 会抛 `UnicodeDecodeError`。用 `stdout=DEVNULL, stderr=DEVNULL`
 
 ## 文件清单
 
