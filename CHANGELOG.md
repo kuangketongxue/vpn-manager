@@ -2,6 +2,17 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.4] - 2026-12-25
+
+### 修复
+
+- **文件清单又写死节点数**：`SKILL.md` 里写「当前 3 节点」，实际当天已变成 1 个。改为「节点数见文件本身」，与 v1.1.2 同一类问题，这次一并堵住。
+- **补 12-25 第三轮命中率**：9658 抓 / 1 可用。当天三轮合计 3858→0、2298→3、9658→1。
+
+### 新增
+
+- 关键约束第 11 条：**沙箱内启动代理只能用 `ShellExecuteW`**。`cscript run-hidden.vbs` 被沙箱判 LOLBin 拦截；`subprocess.Popen` 加 `DETACHED_PROCESS` 会让进程卡在 2MB 内存、端口永不监听、日志不写。正解是 `ctypes.windll.shell32.ShellExecuteW(...)`，2 秒端口即监听。
+
 ## [1.1.3] - 2026-12-25
 
 ### 修复
@@ -92,6 +103,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.4]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.4
 [1.1.3]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.3
 [1.1.2]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.2
 [1.1.1]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.1

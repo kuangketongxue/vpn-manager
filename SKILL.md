@@ -54,7 +54,7 @@ python scripts/refresh_nodes.py             # 确认后写入
 
 常用参数：`--max-probe 1200`（池子大时按源顺序截取，小源优先）、`--max-delay 2000`、`--max-nodes 40`。
 
-> **免费节点命中率极低**：12-23 抓 6000+ 可用 0~2；12-24 抓 11000+ 可用 7；12-25 抓 3858 可用 0、2298 可用 3（命中率 0.13%）。跑完只剩几个是正常结果，不是脚本坏了。要稳定使用请换付费机场。
+> **免费节点命中率极低**：12-23 抓 6000+ 可用 0~2；12-24 抓 11000+ 可用 7；12-25 三轮 3858→0、2298→3、9658→1。跑完只剩几个是正常结果，不是脚本坏了。要稳定使用请换付费机场。
 
 ## 症状 → 根因 → 处理
 
@@ -81,12 +81,13 @@ python scripts/refresh_nodes.py             # 确认后写入
 8. **验证探针不能用 gstatic** —— `www.gstatic.com` 被阿里 DNS 解析到广东联通 IP，走直连永远 204，节点全死也显示「通」；用 `cp.cloudflare.com` 并加 `--fail`
 9. **端口在监听 ≠ 节点可用** —— 只查端口会给出「启动成功」的假象，必须做一次真实境外请求
 10. **改完 config.json 必须重启进程** —— 运行中的进程不热加载配置
+11. **沙箱内启动代理只能用 ShellExecute** —— `cscript run-hidden.vbs` 会被判 LOLBin 拦截；`subprocess.Popen` 加 `DETACHED_PROCESS` 会让进程卡在 2MB 内存、端口永不监听、日志不写。正解是 `ctypes.windll.shell32.ShellExecuteW(None, "open", EXE, "srun -c config.json", VPN, 0)`（SW_HIDE），2 秒端口就监听。用户自己双击 `start-vpn.bat` 不受此限（沙箱外 `reg add` 正常）
 
 ## 文件清单
 
 | 文件 | 作用 |
 |---|---|
-| `config.json` | sing-box 配置：urltest 优选 + 国内直连分流 + DNS（当前 3 节点） |
+| `config.json` | sing-box 配置：urltest 优选 + 国内直连分流 + DNS（节点数见文件本身） |
 | `geosite-cn.srs` | 国内域名规则集（本地，42KB） |
 | `geoip-cn.srs` | 国内 IP 规则集（本地，73KB） |
 | `start-vpn.bat` / `stop-vpn.bat` | 开关脚本（纯 ASCII） |

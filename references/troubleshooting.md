@@ -94,7 +94,7 @@ ENABLE_DEPRECATED_LEGACY_DNS_ADDRESS_FILTER=true
 | 路径 | 说明 |
 |---|---|
 | `%USERPROFILE%\.workbuddy\vpn\` | VPN 配置目录 |
-| `%USERPROFILE%\.workbuddy\vpn\config.json` | sing-box 配置（当前 3 节点） |
+| `%USERPROFILE%\.workbuddy\vpn\config.json` | sing-box 配置（节点数见文件本身） |
 | `%USERPROFILE%\.workbuddy\vpn\vpn.log` | 运行日志（看节点失败原因） |
 | `%USERPROFILE%\Desktop\启动VPN.bat` | 桌面启动入口 |
 | `%USERPROFILE%\Desktop\关闭VPN.bat` | 桌面关闭入口 |
