@@ -69,6 +69,27 @@ python scripts/refresh_nodes.py             # 确认后写入
 | 脚本报 `proxy failed to start`，但进程其实在跑 | 旧脚本只等 9 秒查端口，冷启动（137MB 核心 + 规则集）常超过；失败时提前退出，**系统代理没被打开** | 用新版 `start-vpn.bat`（最多等 60 秒 + 真实连通性验证）；先 `netstat` 确认端口是否已在监听 |
 | 端口在监听，但 curl 返回 **502** | 节点全死，urltest 没有可用出站 | `refresh_nodes.py` 刷新节点池后重启进程 |
 
+## 自动守护（guardian.py）
+
+`~/.workbuddy/vpn/guardian.py`：出口不通自动从节点池换节点，进程掉了自动拉起，池子空了自动抓取补充。
+
+```bash
+python guardian.py init      # 从当前 config 建池
+python guardian.py add       # 把当前 config 的节点并入池子
+python guardian.py status    # 看池子与出口状态
+python guardian.py run       # 守护循环（常驻，建议用 pythonw 后台跑）
+python guardian.py once      # 只跑一轮（调试用）
+```
+
+用户侧入口：双击 `启动守护.bat` / `停止守护.bat`（`guardian-run.vbs` 用 `WScript.Shell.Run` 隐藏启动 `pythonw`）。
+
+**池子文件** `pool.json`：每个节点记 `ok` / `fail` / `last_ok`，切换时按 `(fail 升序, ok 降序)` 排序，失败的自动排后面。
+
+**关键设计**
+- 切换顺序：先试池子里的节点（几秒），全失败才去抓新的（5 分钟）
+- 守护**不开**系统代理，只负责换节点和拉起进程
+- 拉起代理最多等 90 秒（冷启动可能超 30 秒）
+
 ## 关键约束（踩过的坑）
 
 1. **bat 必须纯 ASCII 无 BOM** —— cmd 按 GBK 解码，UTF-8 中文注释会变乱码，拆断 `srun` / `reg add`

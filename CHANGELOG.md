@@ -2,6 +2,15 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6] - 2026-12-25
+
+### 新增
+
+- **`guardian.py` 自动守护**：出口不通自动从节点池换节点（实测 20 秒）、进程掉了自动拉起（最多等 90 秒）、池子空了自动抓取补充。
+- **节点池 `pool.json`**：记录每个节点的 `ok` / `fail` / `last_ok`，切换时失败多的自动排后面，池子越用越厚。
+- **用户侧入口**：`启动守护.bat` / `停止守护.bat`（GBK 编码，中文提示），`guardian-run.vbs` 用 `WScript.Shell.Run` 隐藏启动 `pythonw`。
+- `SKILL.md` 新增「自动守护」一节，说明用法、池子机制与设计取舍。
+
 ## [1.1.5] - 2026-12-25
 
 ### 新增
@@ -110,6 +119,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.6]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.6
 [1.1.5]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.5
 [1.1.4]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.4
 [1.1.3]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.3
