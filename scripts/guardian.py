@@ -14,6 +14,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import winreg
@@ -31,6 +32,10 @@ KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 CHECK_INTERVAL = 180          # 秒，检查间隔
 MAX_CANDIDATES = 5            # 每次切换最多试几个
 REFRESH_COOLDOWN = 900        # 秒，抓取冷却（避免频繁抓）
+MIN_HEALTHY = 3               # 池子里至少保持几个「表现良好」的节点
+REFRESH_INTERVAL = 1800       # 秒，主动补充的最小间隔（30 分钟）
+_LAST_REFRESH = 0.0
+_refresh_busy = False
 
 
 def log(msg):
@@ -212,29 +217,66 @@ def cmd_status():
         print(f"  {n['key'][:52]:54s} ok={n['ok']:<3} fail={n['fail']:<3} last={n['last_ok'] or '-'}")
 
 
-def do_refresh():
-    """跑抓取脚本补充节点池。"""
-    log("节点池已空，开始抓取补充...")
+def do_refresh(pool_only=False):
+    """跑抓取脚本补充节点池。pool_only=True 时不碰当前配置。"""
+    args = [sys.executable, REFRESH, "--max-probe", "2500", "--max-delay", "3000"]
+    if pool_only:
+        args.append("--pool-only")
+    else:
+        args += ["--max-nodes", "30"]
+    log("抓取节点中（约 5 分钟）...")
     try:
-        r = subprocess.run([sys.executable, REFRESH, "--max-probe", "1200",
-                            "--max-delay", "3000", "--max-nodes", "30"],
-                           cwd=os.path.dirname(REFRESH),
+        r = subprocess.run(args, cwd=os.path.dirname(REFRESH),
                            capture_output=True, text=True, timeout=900,
                            encoding="utf-8", errors="ignore")
-        out = (r.stdout or "")[-400:]
-        log(f"抓取结束: {out.strip().splitlines()[-1] if out.strip() else 'no output'}")
+        out = (r.stdout or "").strip()
+        last = out.splitlines()[-1] if out else "no output"
+        log(f"抓取结束: {last}")
     except Exception as e:
         log(f"抓取失败 {type(e).__name__}")
         return 0
-    # 抓取脚本会覆盖 config.json，把新节点并入池子
+    if pool_only:
+        return len(load_pool()["nodes"])
     new = read_config_nodes()
     n = add_to_pool(new, source="refresh")
     log(f"抓取到 {len(new)} 个，入池 {n} 个")
     return n
 
 
+def healthy_count(pool):
+    """池子里「表现良好」的节点数：成功过且失败不多。"""
+    return sum(1 for n in pool["nodes"] if n["ok"] > 0 and n["fail"] < 3)
+
+
+def maintain_pool():
+    """池子可用节点不足就主动补充（不等它全死）。后台线程跑，不阻塞检查。"""
+    global _LAST_REFRESH
+    if time.time() - _LAST_REFRESH < REFRESH_INTERVAL:
+        return
+    pool = load_pool()
+    h = healthy_count(pool)
+    if h >= MIN_HEALTHY:
+        log(f"池子健康（{h} 个可用），跳过补充")
+        return
+    _LAST_REFRESH = time.time()
+    log(f"池子可用节点只剩 {h} 个，主动补充（不等它死）")
+    do_refresh(pool_only=True)
+
+
 def check_once():
     """跑一轮检查，返回 True 表示出口正常。"""
+    # 后台维护池子：可用节点不足就主动抓，不阻塞出口检查
+    global _refresh_busy
+    if not _refresh_busy:
+        def _job():
+            global _refresh_busy
+            try:
+                maintain_pool()
+            finally:
+                _refresh_busy = False
+        _refresh_busy = True
+        threading.Thread(target=_job, daemon=True).start()
+
     if not listening():
         log("代理进程不在，尝试拉起")
         if not restart_proxy():

@@ -275,6 +275,8 @@ def main():
     ap.add_argument("--max-delay", type=int, default=1500)
     ap.add_argument("--max-probe", type=int, default=1200,
                     help="最多探测多少个节点（池子太大时随机抽样，避免内存/时间爆掉）")
+    ap.add_argument("--pool-only", action="store_true",
+                    help="只把验证过的节点写入 pool.json（候选池），不改 config.json")
     args = ap.parse_args()
 
     print("1/6 抓取订阅...")
@@ -328,6 +330,32 @@ def main():
     verified = verified[: args.max_nodes]
 
     print("6/6 更新配置...")
+    if args.pool_only:
+        # 只入候选池，不碰当前配置（守护模式下用，避免中断正在用的代理）
+        pool_path = os.path.join(VPN_DIR, "pool.json")
+        try:
+            pool = json.load(open(pool_path, encoding="utf-8"))
+        except Exception:
+            pool = {"version": 1, "nodes": []}
+        existing = {n["key"] for n in pool.get("nodes", [])}
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        added = 0
+        for delay, o, nm, ip, loc in verified:
+            key = f"{o.get('type')}:{o.get('server')}:{o.get('server_port')}"
+            if key in existing:
+                continue
+            pool.setdefault("nodes", []).append({
+                "key": key, "outbound": o, "source": "refresh",
+                "added_at": now, "last_ok": now, "ok": 1, "fail": 0,
+                "name": nm[:40], "exit_ip": ip, "exit_loc": loc,
+            })
+            existing.add(key)
+            added += 1
+        pool["updated"] = now
+        json.dump(pool, open(pool_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        print(f"  入池 {added} 个（池子共 {len(pool['nodes'])} 个），config.json 未改动")
+        return
+
     if args.dry_run:
         for delay, o, nm, ip, loc in verified[:15]:
             print(f"  [dry-run] {delay:5d}ms  {loc:3s} {ip:16s} {nm[:40]}")

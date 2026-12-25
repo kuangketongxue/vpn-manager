@@ -2,6 +2,17 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.10] - 2026-12-25
+
+### 新增
+
+- **主动维护节点池**：守护每轮检查时，若池子里「表现良好」（`ok>0 且 fail<3`）的节点少于 3 个，后台线程主动抓一轮补充，**不等节点全死**。抓取间隔至少 30 分钟，避免频繁抓被限流。
+- **`refresh_nodes.py --pool-only`**：抓到的节点只写入 `pool.json`，不碰 `config.json`。守护模式下用，避免中断正在用的代理。
+
+### 背景
+
+免费节点寿命短是客观事实（实测上午 5/5 全通、下午 0/4）。等它死了再抓要 5 分钟，这期间没网。主动备货才能做到切换无痛。
+
 ## [1.1.9] - 2026-12-25
 
 ### 修复
@@ -139,6 +150,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.10]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.10
 [1.1.9]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.9
 [1.1.8]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.8
 [1.1.7]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.7
