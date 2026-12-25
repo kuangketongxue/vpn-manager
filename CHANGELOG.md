@@ -2,6 +2,14 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.7] - 2026-12-25
+
+### 改动
+
+- **守护并入两个入口**：`启动VPN.bat` 开代理后自动拉起守护，`关闭VPN.bat` 关代理后自动停守护。桌面只需两个图标（用户明确要求）。
+- `start-vpn.bat` 加守护检查：`guardian.pid` 存在则跳过，避免重复启动；等待 5 秒再确认 PID 文件。
+- `stop-vpn.bat` 加第 4 步：读 `guardian.pid` 停守护并删 pid 文件。
+
 ## [1.1.6] - 2026-12-25
 
 ### 新增
@@ -119,6 +127,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.7]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.7
 [1.1.6]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.6
 [1.1.5]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.5
 [1.1.4]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.4

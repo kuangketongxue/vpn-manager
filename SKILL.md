@@ -81,7 +81,12 @@ python guardian.py run       # 守护循环（常驻，建议用 pythonw 后台�
 python guardian.py once      # 只跑一轮（调试用）
 ```
 
-用户侧入口：双击 `启动守护.bat` / `停止守护.bat`（`guardian-run.vbs` 用 `WScript.Shell.Run` 隐藏启动 `pythonw`）。
+用户侧入口：**守护已并入 `启动VPN.bat` / `关闭VPN.bat`**，桌面只需要两个图标。想单独控制也可以用 `启动守护.bat` / `停止守护.bat`。
+
+| 入口 | 行为 |
+|---|---|
+| `启动VPN.bat` | 起代理 → 验证节点 → 开系统代理 → 若 `guardian.pid` 不存在则拉守护 |
+| `关闭VPN.bat` | 关系统代理 → 停代理 → 读 `guardian.pid` 停守护并删 pid 文件 |
 
 **池子文件** `pool.json`：每个节点记 `ok` / `fail` / `last_ok`，切换时按 `(fail 升序, ok 降序)` 排序，失败的自动排后面。
 
