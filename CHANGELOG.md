@@ -2,6 +2,12 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.3] - 2026-12-25
+
+### 修复
+
+- **补 12-25 命中率实测**：抓 3858 可用 0、抓 2298 可用 3（命中率 0.13%）。免费节点池连续三天处于「抓一堆、可用个位数」状态，进一步印证需转付费机场。
+
 ## [1.1.2] - 2026-12-24
 
 ### 修复
@@ -86,6 +92,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.3]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.3
 [1.1.2]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.2
 [1.1.1]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.1
 [1.1.0]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.0
