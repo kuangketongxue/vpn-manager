@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -160,7 +161,7 @@ def probe_delays(outbounds, chunk=30, wait=70):
     """分批启动 sing-box 实例做真实延迟探测，返回 [(delay_ms, outbound, name)]。"""
     results = []
     procs = []
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         for bi in range(0, len(outbounds), chunk):
             batch = outbounds[bi:bi + chunk]
             outs = []
@@ -220,7 +221,7 @@ def verify_exit(nodes, batch=10, base_port=18700, timeout=25):
     返回 [(delay, outbound, name, exit_ip, loc)]。
     """
     verified = []
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         for bi in range(0, len(nodes), batch):
             chunk = nodes[bi:bi + batch]
             inbounds, outbounds, rules = [], [], []
