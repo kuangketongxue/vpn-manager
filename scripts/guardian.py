@@ -282,8 +282,34 @@ def check_once():
     return False
 
 
+def pid_alive(pid):
+    """判断 PID 是否还活着。"""
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(h)
+    return code.value == STILL_ACTIVE
+
+
 def cmd_run():
     pidfile = os.path.join(VPN, "guardian.pid")
+    # 单实例锁：已有守护在跑就直接退出，避免多个实例互相覆盖 PID 文件
+    if os.path.exists(pidfile):
+        try:
+            old = open(pidfile, encoding="utf-8").read().strip()
+        except Exception:
+            old = ""
+        if old and pid_alive(old) and old != str(os.getpid()):
+            log(f"已有守护在跑（PID {old}），本次退出")
+            return
     try:
         with open(pidfile, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))

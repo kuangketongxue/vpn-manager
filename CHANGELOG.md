@@ -2,6 +2,12 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.9] - 2026-12-25
+
+### 修复
+
+- **守护多实例互相覆盖 PID 文件**：之前每次测试/恢复都会新起一个守护，没有单实例保护。多个实例同时跑，后启动的覆盖 `guardian.pid`，先启动的变成「无主进程」——`停止守护.bat` 读到的 PID 指向已死进程，停不掉。加单实例锁：启动时读 `guardian.pid`，用 `OpenProcess` + `GetExitCodeProcess` 判断旧 PID 是否还活着，活着就退出。
+
 ## [1.1.8] - 2026-12-25
 
 ### 修复
@@ -133,6 +139,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.9]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.9
 [1.1.8]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.8
 [1.1.7]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.7
 [1.1.6]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.6
