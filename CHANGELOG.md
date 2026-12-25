@@ -2,6 +2,12 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.8] - 2026-12-25
+
+### 修复
+
+- **「节点池」一词歧义**：`README.md` / `SKILL.md` 原写「节点池数量以 config.json 为准」，但引入 `pool.json` 后这个词有两个含义。改为「当前生效看 `config.json`，候选池看 `pool.json`」，与 v1.1.2/v1.1.4 同一类「同一事实多处说法要一致」的问题。
+
 ## [1.1.7] - 2026-12-25
 
 ### 改动
@@ -127,6 +133,7 @@
 - **`refresh_nodes.py` 依赖 `HiddifyCore.exe` 路径**：硬编码 `C:\Program Files\Hiddify\HiddifyCore.exe`，其他安装位置需改脚本头部 `EXE` 变量
 - **Windows only**：脚本为 Windows 设计（bat / vbs / 注册表系统代理）
 
+[1.1.8]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.8
 [1.1.7]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.7
 [1.1.6]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.6
 [1.1.5]: https://github.com/kuangketongxue/vpn-manager/releases/tag/v1.1.5

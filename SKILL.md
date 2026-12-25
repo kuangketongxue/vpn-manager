@@ -13,7 +13,7 @@ agent_created: true
 - 配置目录：`%USERPROFILE%\.workbuddy\vpn\`
 - 内核：`C:\Program Files\Hiddify\HiddifyCore.exe`
 - 分流：国内域名白名单 + `geosite-cn` / `geoip-cn` 规则集 → 直连；其余 → `urltest` 自动优选（10s 探测，tolerance 50ms）
-- 节点池：**数量以 `config.json` 为准**（节点每天变，不写死）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，需跑 `refresh_nodes.py` 重建。
+- 节点：**当前生效看 `config.json`，候选池看 `pool.json`**（都不写死数量）。免费节点会持续失效，全死时表现为「端口在监听、境外请求一律 502」，守护会自动从池子换；池子空了才跑 `refresh_nodes.py`。
 
 ## 日常操作
 
