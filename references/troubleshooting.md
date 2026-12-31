@@ -89,6 +89,52 @@ ENABLE_DEPRECATED_LEGACY_DNS_ADDRESS_FILTER=true
 
 **处理**：用新版 `start-vpn.bat`（最多轮询 60 秒 + 真实连通性验证）。退出码 `0` 成功并已开系统代理、`1` 端口没起来、`2` 端口在听但节点全死（已自动关闭系统代理）。
 
+### 9. 设好系统代理后又被关回 0（多客户端互踩）
+
+**根因**：ikuuu 和 PopVPN 启动时都会执行一次 `SYS_PROXY stop`，把 `ProxyEnable` 改回 0。日志里能看到 `[SYS_PROXY] stop before ... write=operation=start` 这种自相矛盾的记录。
+
+**判据**：`ProxyEnable` 反复在 1 和 0 之间跳；关掉某个客户端后就不跳了。
+
+**处理**：**同时只留一个客户端**。关掉其余进程，或禁用其开机自启（`HKCU\...\Run` 和 `Get-Service` 的 `StartType`）。
+
+### 10. 个别网站报 `ERR_CONNECTION_CLOSED`，Google 却正常
+
+**根因**：该域名被国内 DNS 污染。实测 `66feng.com` 用 `223.5.5.5` 解析到 `168.143.171.189` + Facebook 的 IPv6 `2a03:2880:...face:b00c`，真实 IP 是 Cloudflare 的 `104.21.45.2` / `172.67.207.8`。
+
+**判据**：经代理查 DoH 与本地 `nslookup` 结果不一致。
+
+```bash
+curl -s --proxy http://127.0.0.1:18096 "https://1.1.1.1/dns-query?name=66feng.com&type=A" -H "accept: application/dns-json"
+```
+
+**处理**：见 SKILL.md 关键约束 16 —— 节点池健康时才加 `https` DoH，且**不要**给 `udp` 国内 DNS 加 `detour: "direct"`。
+
+### 11. 改 DNS 后全站崩（比改之前更惨）
+
+**根因**：加了 `"type":"https","tag":"dns-remote","detour":"auto"` 后，DoH 自己也要走代理。节点全死 → DoH 失败 → 所有域名解析不了 → Google 从 204 变 000。
+
+**另一坑**：`udp` 国内 DNS 加 `"detour": "direct"` 直接 FATAL：`detour to an empty direct outbound makes no sense`。
+
+**处理**：节点不可用时保持 `dns-direct` 单服务器；节点健康后再上 remote DNS。
+
+### 12. `refresh_nodes.py` 出口验证 0/N 全失败
+
+**根因**：当天免费节点源整体失效。12-30 实测：322 个节点 → TCP 通 79 → 出口验证 **0/32**。
+
+**处理**：不是脚本坏了。改用 ikuuu 付费源，或隔几小时重试。**不要**反复重跑（每次 5 分钟且大概率还是 0）。
+
+### 13. 网站返回非标准状态码（如 Cloudflare `443`）
+
+**根因**：边缘节点按 UA 拦截。curl 默认 UA 被拒，返回 `HTTP/1.1 443 <none>` + `Server: cloudflare`。
+
+**处理**：带浏览器 UA 重测（实测即 200）。**判断网站死活必须带 UA**，否则会把「UA 被拦」误判成「节点挂了」。
+
+### 14. 开机满屏黑窗口（标题是 HiddifyCore.exe / curl.exe）
+
+**根因**：`guardian.py` 由 `pythonw` 开机自启（无控制台），它调用的 `taskkill`、`refresh_nodes.py`，以及 refresh_nodes 里的 `curl` / `HiddifyCore.exe` 都没加 `CREATE_NO_WINDOW` → 每个子进程各弹一个可见控制台窗口；开机池子不新鲜触发抓取时一轮几百个。顺带把整机拖慢，WorkBuddy 这类 Electron 应用会启动超时。
+
+**处理**：相关 `subprocess.run/Popen` 全部带 `creationflags=NO_WINDOW`；且 `check_once()` 改为出口正常不抓节点，只有出口不通才补池（v1.1.11）。"开机弹出终端"先查 pythonw 自启脚本里有没有漏加 `CREATE_NO_WINDOW` 的控制台子进程。
+
 ## 关键文件位置
 
 | 路径 | 说明 |
@@ -99,6 +145,9 @@ ENABLE_DEPRECATED_LEGACY_DNS_ADDRESS_FILTER=true
 | `%USERPROFILE%\Desktop\启动VPN.bat` | 桌面启动入口 |
 | `%USERPROFILE%\Desktop\关闭VPN.bat` | 桌面关闭入口 |
 | `C:\Program Files\Hiddify\HiddifyCore.exe` | sing-box 内核 |
+| `C:\Program Files\ikuuu_vpn\iKuuuVPN.exe` | ikuuu 付费客户端（端口 7890） |
+| `%APPDATA%\org.ikuuu\ikuuuvpn\logs\` | ikuuu 日志（按启动时间命名） |
+| `%APPDATA%\Roaming\Hiddify\hiddify\app.log` | Hiddify 日志（免费节点，已长期全死） |
 
 ## 红线
 

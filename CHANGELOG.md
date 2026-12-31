@@ -2,6 +2,17 @@
 
 本项目采用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.11] - 2026-12-31
+
+### 修复
+
+- **开机满屏黑窗口（终端风暴）**：守护由 `pythonw` 无控制台自启，但 guardian 里的 `taskkill` / `refresh_nodes.py` 子进程、以及 refresh_nodes 里的 `curl` / `HiddifyCore.exe` 都没加 `CREATE_NO_WINDOW` → 开机池子不新鲜触发抓取时，每个子进程各弹一个可见控制台窗口，一轮几百个，标题显示 `HiddifyCore.exe` / `curl.exe`。全部调用已加 `creationflags=NO_WINDOW`
+- **开机不再主动抓节点**：`check_once()` 改为出口正常直接返回，只有出口真不通才在切换失败后抓新节点。开机跑一轮抓取会把整机拖慢（连带 WorkBuddy 等应用启动超时）
+
+### 背景
+
+2026-12-31 13:24 开机 → 13:28 守护发现池子无「6 小时内健康」节点 → 触发 `refresh_nodes.py` → 满屏终端；同时 WorkBuddy 连续 8 次启动卡在 daemon spawn-to-ready 60s 超时。
+
 ## [1.1.10] - 2026-12-25
 
 ### 新增

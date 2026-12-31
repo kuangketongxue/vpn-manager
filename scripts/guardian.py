@@ -20,6 +20,11 @@ import urllib.request
 import winreg
 from datetime import datetime
 
+# 本脚本由 pythonw.exe 开机自启（无控制台）。从这里再拉起任何控制台程序（taskkill、
+# refresh_nodes 里的 curl / HiddifyCore.exe），不显式给 CREATE_NO_WINDOW 就会各自
+# 新开一个可见黑窗口——开机时满屏终端就是这么来的（2026-12-31 实证）。
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 VPN = r"C:\Users\kuang\.workbuddy\vpn"
 CFG = os.path.join(VPN, "config.json")
 POOL = os.path.join(VPN, "pool.json")
@@ -27,12 +32,15 @@ LOG = os.path.join(VPN, "guardian.log")
 EXE = r"C:\Program Files\Hiddify\HiddifyCore.exe"
 PORT = 18096
 PROBE_URL = "http://cp.cloudflare.com/cdn-cgi/trace"
+# 节点健康探测：必须用国内直连不通的域名，否则 Cloudflare 中转节点会假阳性
+HEALTH_URL = "http://connectivitycheck.android.com/generate_204"
 REFRESH = r"C:\Users\kuang\.workbuddy\skills\vpn-manager\scripts\refresh_nodes.py"
 KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 CHECK_INTERVAL = 180          # 秒，检查间隔
 MAX_CANDIDATES = 5            # 每次切换最多试几个
 REFRESH_COOLDOWN = 900        # 秒，抓取冷却（避免频繁抓）
 MIN_HEALTHY = 3               # 池子里至少保持几个「表现良好」的节点
+HEALTHY_MAX_AGE = 6 * 3600    # 秒，last_ok 超过这个时间就不算「可用」
 REFRESH_INTERVAL = 1800       # 秒，主动补充的最小间隔（30 分钟）
 _LAST_REFRESH = 0.0
 _refresh_busy = False
@@ -123,7 +131,7 @@ def apply_nodes(nodes):
             "type": "urltest",
             "tag": "auto",
             "outbounds": [o["tag"] for o in out],
-            "url": PROBE_URL.replace("/cdn-cgi/trace", "/generate_204"),
+            "url": HEALTH_URL,
             "interval": "30s",
             "tolerance": 200,
         },
@@ -137,7 +145,8 @@ def apply_nodes(nodes):
 
 def restart_proxy():
     subprocess.run(["taskkill", "/F", "/IM", "HiddifyCore.exe"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   creationflags=NO_WINDOW)
     time.sleep(2)
     os.environ["ENABLE_DEPRECATED_MISSING_DOMAIN_RESOLVER"] = "true"
     os.environ["ENABLE_DEPRECATED_LEGACY_DNS_ADDRESS_FILTER"] = "true"
@@ -150,10 +159,13 @@ def restart_proxy():
     return False
 
 
-def switch_to(node):
-    """把单个节点设为唯一出口并重启，返回是否成功。"""
-    log(f"  试切到 {node['key']}")
-    apply_nodes([node["outbound"]])
+def switch_batch(batch):
+    """把几个候选节点一起写进配置（urltest 自动选最快的），只重启一次。
+
+    逐个节点试的代价太大：每换一个都要重启内核（最多等 90 秒），5 个试完用户已经断网好几分钟。
+    """
+    log(f"  试切 {len(batch)} 个节点: " + ", ".join(c["key"] for c in batch))
+    apply_nodes([c["outbound"] for c in batch])
     if not restart_proxy():
         log("  重启后端口没起来")
         return False
@@ -163,6 +175,18 @@ def switch_to(node):
         return True
     log(f"  切换失败（{loc}）")
     return False
+
+
+def mark_used(nodes, ok):
+    """记一次结果：成功记 last_ok / ok，失败累加 fail。"""
+    now = datetime.now().isoformat(timespec="seconds")
+    for n in nodes:
+        if ok:
+            n["last_ok"] = now
+            n["ok"] += 1
+            n["fail"] = 0
+        else:
+            n["fail"] += 1
 
 
 def add_to_pool(outbounds, source="manual"):
@@ -213,7 +237,7 @@ def cmd_status():
     print(f"代理: {'运行中' if listening() else '未运行'}")
     print(f"出口: {ip or '-'} {loc or ''}")
     print(f"节点池: {len(pool['nodes'])} 个")
-    for n in sorted(pool["nodes"], key=lambda x: (x["fail"], -x["ok"])):
+    for n in sorted(pool["nodes"], key=rank):
         print(f"  {n['key'][:52]:54s} ok={n['ok']:<3} fail={n['fail']:<3} last={n['last_ok'] or '-'}")
 
 
@@ -228,7 +252,8 @@ def do_refresh(pool_only=False):
     try:
         r = subprocess.run(args, cwd=os.path.dirname(REFRESH),
                            capture_output=True, text=True, timeout=900,
-                           encoding="utf-8", errors="ignore")
+                           encoding="utf-8", errors="ignore",
+                           creationflags=NO_WINDOW)
         out = (r.stdout or "").strip()
         last = out.splitlines()[-1] if out else "no output"
         log(f"抓取结束: {last}")
@@ -243,9 +268,40 @@ def do_refresh(pool_only=False):
     return n
 
 
+def is_fresh(n):
+    """last_ok 在 HEALTHY_MAX_AGE 之内。"""
+    try:
+        t = datetime.fromisoformat(n.get("last_ok") or "")
+    except Exception:
+        return False
+    return (time.time() - t.timestamp()) <= HEALTHY_MAX_AGE
+
+
+def rank(n):
+    """切换优先级。
+
+    分档：① 近期成功过 → ② 没试过的 → ③ 过期但曾经成功 → ④ 失败太多。
+    只按 `(fail, -ok)` 排会把「前几天的成功」排在「刚抓到的活节点」前面，
+    结果每次切换都先试死节点，白等一次次重启。
+    """
+    if is_fresh(n):
+        tier = 0
+    elif n["ok"] == 0 and n["fail"] == 0:
+        tier = 1
+    elif n["fail"] >= 3:
+        tier = 3
+    else:
+        tier = 2
+    return (tier, n["fail"], -n["ok"])
+
+
 def healthy_count(pool):
-    """池子里「表现良好」的节点数：成功过且失败不多。"""
-    return sum(1 for n in pool["nodes"] if n["ok"] > 0 and n["fail"] < 3)
+    """池子里「表现良好」的节点数：成功过、失败不多、且最近真用过。
+
+    只看历史成功次数会让死节点永远「健康」（实测 12-28 记的 6 个节点到 12-30 全死，
+    计数仍是 6），守护因此永远不去补充，出口一断就再也恢复不了。
+    """
+    return sum(1 for n in pool["nodes"] if n["ok"] > 0 and n["fail"] < 3 and is_fresh(n))
 
 
 def maintain_pool():
@@ -265,18 +321,6 @@ def maintain_pool():
 
 def check_once():
     """跑一轮检查，返回 True 表示出口正常。"""
-    # 后台维护池子：可用节点不足就主动抓，不阻塞出口检查
-    global _refresh_busy
-    if not _refresh_busy:
-        def _job():
-            global _refresh_busy
-            try:
-                maintain_pool()
-            finally:
-                _refresh_busy = False
-        _refresh_busy = True
-        threading.Thread(target=_job, daemon=True).start()
-
     if not listening():
         log("代理进程不在，尝试拉起")
         if not restart_proxy():
@@ -284,6 +328,9 @@ def check_once():
             return False
     ip, loc = probe()
     if ip:
+        # 出口正常时不主动抓节点：一次抓取要拉起几百个 curl / HiddifyCore.exe 探测进程，
+        # 会把整机拖慢（2026-12-31 开机终端风暴 + WorkBuddy 启动超时的实证根因）。
+        # 出口真不通时，下面的切换流程仍会在需要时调用 do_refresh() 补池子。
         return True
 
     log(f"出口不通（{loc}），开始从池子切换")
@@ -294,29 +341,27 @@ def check_once():
             log("池子空且抓取无果，关闭系统代理保护网络")
             return False
 
-    # 按失败次数升序、成功次数降序排
-    cands = sorted(pool["nodes"], key=lambda x: (x["fail"], -x["ok"]))[:MAX_CANDIDATES]
-    for c in cands:
-        if switch_to(c):
-            c["last_ok"] = datetime.now().isoformat(timespec="seconds")
-            c["ok"] += 1
-            c["fail"] = 0
-            save_pool(pool)
+    # 按失败次数升序、成功次数降序排，一批最多 MAX_CANDIDATES 个（一起试，只重启一次）
+    cands = sorted(pool["nodes"], key=rank)[:MAX_CANDIDATES]
+    for i in range(0, len(cands), MAX_CANDIDATES):
+        batch = cands[i:i + MAX_CANDIDATES]
+        ok = switch_batch(batch)
+        mark_used(batch, ok)
+        save_pool(pool)
+        if ok:
             set_system_proxy(True)
             return True
-        c["fail"] += 1
-        save_pool(pool)
 
     log("池子里的节点全试过仍不通，去抓取补充")
     if do_refresh() > 0:
         pool = load_pool()
-        cands = sorted(pool["nodes"], key=lambda x: (x["fail"], -x["ok"]))[:MAX_CANDIDATES]
-        for c in cands:
-            if switch_to(c):
-                c["last_ok"] = datetime.now().isoformat(timespec="seconds")
-                c["ok"] += 1
-                c["fail"] = 0
-                save_pool(pool)
+        cands = sorted(pool["nodes"], key=rank)[:MAX_CANDIDATES]
+        for i in range(0, len(cands), MAX_CANDIDATES):
+            batch = cands[i:i + MAX_CANDIDATES]
+            ok = switch_batch(batch)
+            mark_used(batch, ok)
+            save_pool(pool)
+            if ok:
                 set_system_proxy(True)
                 return True
     set_system_proxy(False)

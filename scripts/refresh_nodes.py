@@ -24,6 +24,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qs, unquote, urlparse
 
 VPN_DIR = os.path.join(os.environ["USERPROFILE"], ".workbuddy", "vpn")
+
+# 本脚本由 guardian.py（pythonw，无控制台）拉起。所有控制台子进程（curl / HiddifyCore.exe）
+# 必须声明 CREATE_NO_WINDOW，否则每个都会被分配一个可见黑窗口（开机满屏终端，2026-12-31 实证）。
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONFIG = os.path.join(VPN_DIR, "config.json")
 EXE = r"C:\Program Files\Hiddify\HiddifyCore.exe"
 
@@ -43,7 +47,7 @@ def fetch(url, timeout=60):
         try:
             r = subprocess.run(
                 ["curl", "-sL", "--max-time", str(timeout), "-A", "Mozilla/5.0", url],
-                capture_output=True, timeout=timeout + 15)
+                capture_output=True, timeout=timeout + 15, creationflags=NO_WINDOW)
             raw = r.stdout or b""
             if raw:
                 break
@@ -174,7 +178,7 @@ def probe_delays(outbounds, chunk=30, wait=70):
                 "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 18400 + bi}],
                 "outbounds": [
                     {"type": "urltest", "tag": "auto", "outbounds": [x["tag"] for x in outs],
-                     "url": "http://cp.cloudflare.com/generate_204", "interval": "10s", "tolerance": 50},
+                     "url": "http://connectivitycheck.android.com/generate_204", "interval": "10s", "tolerance": 50},
                     *outs, {"type": "direct", "tag": "direct"},
                 ],
                 "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{19400 + bi}", "secret": ""}},
@@ -182,7 +186,8 @@ def probe_delays(outbounds, chunk=30, wait=70):
             cfg_path = os.path.join(td, f"p-{bi}.json")
             json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), ensure_ascii=False)
             p = subprocess.Popen([EXE, "srun", "-c", os.path.basename(cfg_path)], cwd=td,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=NO_WINDOW)
             procs.append((bi, p, batch))
         print(f"  启动 {len(procs)} 批探测，等待 {wait}s ...")
         time.sleep(wait)
@@ -214,10 +219,38 @@ BAD_NAME_RE = re.compile(
     r"🇨🇳|中国|China|CN_|🇭🇰|香港|🇹🇼|台湾|免费|剩余|到期|机场|加群|订阅|Website|Telegram|@|ProxyPool"
 )
 
+# sing-box 的延迟探测对连不上的节点返回 65535（uint16 上限），不是「很卡的可用节点」
+UNMEASURED_MS = 60000
 
-def verify_exit(nodes, batch=10, base_port=18700, timeout=25):
+
+def name_ms(name):
+    """订阅节点名里自带的延迟（如 `518ms`），没写就返回 9999 排在后面。"""
+    m = re.findall(r"(\d{2,5})\s*ms", name)
+    return min(int(x) for x in m) if m else 9999
+
+
+def _one_exit(port, timeout):
+    """通过指定入站请求 cdn-cgi/trace，返回 (出口 IP, 国家码)。"""
+    try:
+        r = subprocess.run(
+            ["curl", "-s", "--max-time", str(timeout), "--proxy",
+             f"http://127.0.0.1:{port}", "http://cp.cloudflare.com/cdn-cgi/trace"],
+            capture_output=True, text=True, timeout=timeout + 8, creationflags=NO_WINDOW)
+        ip = loc = ""
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("ip="):
+                ip = line[3:]
+            elif line.startswith("loc="):
+                loc = line[4:]
+        return ip, loc
+    except Exception:
+        return "", ""
+
+
+def verify_exit(nodes, batch=10, base_port=18700, timeout=12, stop_after=None):
     """真实验证：每个节点一个独立入站，请求 cdn-cgi/trace，只保留出口在海外的节点。
 
+    同一批内的请求并发跑（免费节点响应慢，串行会慢一个数量级）。
     返回 [(delay, outbound, name, exit_ip, loc)]。
     """
     verified = []
@@ -242,30 +275,21 @@ def verify_exit(nodes, batch=10, base_port=18700, timeout=25):
             cfg_path = os.path.join(td, f"v-{bi}.json")
             json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), ensure_ascii=False)
             p = subprocess.Popen([EXE, "srun", "-c", os.path.basename(cfg_path)], cwd=td,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=NO_WINDOW)
             time.sleep(6)
-            for j, (o, nm, delay) in enumerate(chunk):
-                port = base_port + j
-                try:
-                    r = subprocess.run(
-                        ["curl", "-s", "--max-time", str(timeout), "--proxy",
-                         f"http://127.0.0.1:{port}", "http://cp.cloudflare.com/cdn-cgi/trace"],
-                        capture_output=True, text=True, timeout=timeout + 8)
-                    body = r.stdout or ""
-                    ip = loc = ""
-                    for line in body.splitlines():
-                        if line.startswith("ip="):
-                            ip = line[3:]
-                        elif line.startswith("loc="):
-                            loc = line[4:]
-                    if ip and loc and loc.upper() != "CN":
-                        verified.append((delay, o, nm, ip, loc))
-                except Exception:
-                    pass
+            with ThreadPoolExecutor(max_workers=len(chunk)) as ex:
+                outs = list(ex.map(lambda j: (chunk[j], _one_exit(base_port + j, timeout)),
+                                   range(len(chunk))))
+            for (o, nm, delay), (ip, loc) in outs:
+                if ip and loc and loc.upper() != "CN":
+                    verified.append((delay, o, nm, ip, loc))
             p.terminate()
             time.sleep(1)
             if p.poll() is None:
                 p.kill()
+            if stop_after and len(verified) >= stop_after:
+                break
     return verified
 
 
@@ -273,7 +297,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--max-nodes", type=int, default=40)
-    ap.add_argument("--max-delay", type=int, default=1500)
+    ap.add_argument("--max-delay", type=int, default=1500,
+                    help="已废弃：仅用于排序参考，不再据它剔除节点（延迟探测大量返回 65535）")
+    ap.add_argument("--max-verify", type=int, default=150,
+                    help="送去出口验证的候选数上限（免费节点命中率低，太少会一个都验不到）")
     ap.add_argument("--max-probe", type=int, default=1200,
                     help="最多探测多少个节点（池子太大时随机抽样，避免内存/时间爆掉）")
     ap.add_argument("--pool-only", action="store_true",
@@ -313,17 +340,25 @@ def main():
 
     print("4/6 真实延迟探测...")
     results = probe_delays(cands)
-    clean = [r for r in results if r["delay"] <= args.max_delay and not BAD_NAME_RE.search(r["name"])]
-    clean = clean[: args.max_nodes]
-    print(f"  探测成功 {len(results)}，清洗后保留 {len(clean)}")
+    named = [r for r in results if not BAD_NAME_RE.search(r["name"])]
+    measured = sorted([r for r in named if r["delay"] < UNMEASURED_MS], key=lambda r: r["delay"])
+    unmeasured = sorted([r for r in named if r["delay"] >= UNMEASURED_MS],
+                        key=lambda r: name_ms(r["name"]))
+    # 延迟探测里相当比例返回 65535（= 没测出来），不能据此判死：
+    # 先按真实延迟排队，再用订阅自带的延迟补齐，最终裁决交给出口验证。
+    ordered = measured + unmeasured
+    limit = min(len(ordered), max(args.max_verify, args.max_nodes * 2))
+    pick = ordered[:limit]
+    print(f"  有真实延迟 {len(measured)}，未测出 {len(unmeasured)}，送出口验证 {len(pick)}")
 
-    if not clean:
-        print("没有可用节点，保持原配置不变。")
+    if not pick:
+        print("没有可验证的节点，保持原配置不变。")
         sys.exit(1)
 
     print("5/6 真实出口验证（只保留出口在海外的节点）...")
-    verified = verify_exit([(r["out"], r["name"], r["delay"]) for r in clean])
-    print(f"  出口在海外: {len(verified)} / {len(clean)}")
+    verified = verify_exit([(r["out"], r["name"], r["delay"]) for r in pick],
+                           stop_after=max(args.max_nodes * 2, 6))
+    print(f"  出口在海外: {len(verified)} / {len(pick)}")
     if not verified:
         print("出口验证全部失败，保持原配置不变。")
         sys.exit(2)
@@ -370,7 +405,7 @@ def main():
         outs.append(oo)
     old["outbounds"] = [
         {"type": "urltest", "tag": "auto", "outbounds": [o["tag"] for o in outs],
-         "url": "http://cp.cloudflare.com/generate_204", "interval": "10s", "tolerance": 50},
+         "url": "http://connectivitycheck.android.com/generate_204", "interval": "10s", "tolerance": 50},
         *outs,
         {"type": "direct", "tag": "direct"},
     ]

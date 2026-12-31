@@ -6,7 +6,17 @@ agent_created: true
 
 # VPN Manager
 
-基于 Hiddify 自带 sing-box 内核的本地代理管理工具。端口 `127.0.0.1:18096`，国内直连、国外走代理。
+本机有**五个 VPN 客户端并存**，本 skill 只管其中的 sing-box 本地代理（端口 18096）。排障前必须先分清「哪个在生效」，否则会把「没启动」误判成「坏了」。
+
+| 客户端 | 端口 / 模式 | 现状与用法 |
+|---|---|---|
+| **sing-box 本地代理** | 18096 系统代理 | 本 skill 主体；免费节点，靠守护换池 |
+| **ikuuu**（付费机场） | 7890 系统代理 | 唯一付费源，长期最稳；**登录态会失效需重登**；启动时自己会设系统代理 |
+| **PopVPN** | 服务常驻，隧道按需 | 启动时也会关系统代理，与 sing-box / ikuuu 互踩 |
+| **Hiddify** | TUN 模式 | 免费节点，已长期全死；与 sing-box 抢 `HiddifyCore.exe` 同名内核 |
+| **Cloudflare WARP** | 服务常驻 | 国内 IP 层阻断，连上即断网；**永远不要 connect** |
+
+**🔴 多客户端互踩（2026-12-30 实测）**：ikuuu 和 PopVPN 启动时都会执行一次 `SYS_PROXY stop`，把 `ProxyEnable` 改回 0。表现是「明明设好了系统代理，过一会儿又被关掉」「浏览器报 ERR_CONNECTION_CLOSED」。**同时只留一个客户端**，其余关掉或禁用自启。
 
 ## 架构
 
@@ -50,11 +60,15 @@ python scripts/refresh_nodes.py --dry-run   # 先看结果，不写配置
 python scripts/refresh_nodes.py             # 确认后写入
 ```
 
-六步流程：抓取 4 个公开源 → TCP 探测 → 构造 outbound → sing-box 真实延迟 → **真实出口验证（逐个请求 `cdn-cgi/trace`，只保留 `loc != CN` 的）** → 写 config.json。
+六步流程：抓取 4 个公开源 → TCP 探测 → 构造 outbound → sing-box 真实延迟 → **真实出口验证（每节点一个独立入站请求 `cdn-cgi/trace`，只保留 `loc != CN` 的）** → 写 config.json。
 
-常用参数：`--max-probe 1200`（池子大时按源顺序截取，小源优先）、`--max-delay 2000`、`--max-nodes 40`。
+常用参数：`--max-probe 1200`（池子大时按源顺序截取，小源优先）、`--max-verify 150`（送出口验证的候选数）、`--max-nodes 40`。
 
-> **免费节点命中率极低**：12-23 抓 6000+ 可用 0~2；12-24 抓 11000+ 可用 7；12-25 三轮 3858→0、2298→3、9658→1。跑完只剩几个是正常结果，不是脚本坏了。要稳定使用请换付费机场。
+> **延迟探测的 65535 不是「很卡」，是「没测出来」**：sing-box 对连不上的节点在 clash API 里回 `delay: 65535`（uint16 上限）。旧版用它当阈值剔除节点，结果「探测成功 719，清洗后保留 0」——一堆节点被静默丢弃，抓取等于白跑。现在延迟只用于排序（已废弃 `--max-delay` 的筛选作用），未测出的节点按订阅名里自带的延迟排队，**最终裁决一律以出口验证为准**。
+>
+> 实测：35 个候选送出、5 个真能出海外（3 个有真实延迟、2 个只有 65535 但出口正常）。出口验证同批并发跑，150 个候选约 3 分钟。
+
+> **免费节点命中率极低**：12-23 抓 6000+ 可用 0~2；12-24 抓 11000+ 可用 7；12-25 三轮 3858→0、2298→3、9658→1；12-30 两轮 35→5、146→2。跑完只剩几个是正常结果，不是脚本坏了。要稳定使用请换付费机场。
 
 ## 症状 → 根因 → 处理
 
@@ -68,6 +82,10 @@ python scripts/refresh_nodes.py             # 确认后写入
 | 代理进程无故退出（端口空着、系统代理也关着） | 免费节点波动或 core 异常；**`watchdog.ps1` 默认没在运行**，所以没人拉起 | 双击 `启动VPN.bat` 重启；要自动守护就把 `watchdog.ps1` 设成开机自启 |
 | 脚本报 `proxy failed to start`，但进程其实在跑 | 旧脚本只等 9 秒查端口，冷启动（137MB 核心 + 规则集）常超过；失败时提前退出，**系统代理没被打开** | 用新版 `start-vpn.bat`（最多等 60 秒 + 真实连通性验证）；先 `netstat` 确认端口是否已在监听 |
 | 端口在监听，但 curl 返回 **502** | 节点全死，urltest 没有可用出站 | `refresh_nodes.py` 刷新节点池后重启进程 |
+| 设好系统代理后又被关回 0 | ikuuu / PopVPN 启动时执行 `SYS_PROXY stop` | 只留一个客户端；其余关进程或禁用自启 |
+| 个别网站报 `ERR_CONNECTION_CLOSED`，Google 却正常 | 该域名被国内 DNS 污染（实测 `66feng.com` 被解析到 Facebook 的 IPv6 `face:b00c`） | 用境外 DoH 验证真实 IP；确认后按下方「DNS 配置」改 |
+| 网站返回非标准状态码（如 Cloudflare `443`） | 边缘节点按 UA 拦截，curl 默认 UA 被拒 | 带浏览器 UA 重测；真实浏览器通常正常 |
+| `refresh_nodes.py` 出口验证 **0/N 全失败** | 当天免费节点源整体失效（12-30 实测 322→TCP 通 79→出口 0/32） | 不是脚本坏了；改用 ikuuu 付费源，或隔几小时重试 |
 
 ## 自动守护（guardian.py）
 
@@ -90,13 +108,16 @@ python guardian.py once      # 只跑一轮（调试用）
 
 **池子文件** `pool.json`：每个节点记 `ok` / `fail` / `last_ok`，切换时按 `(fail 升序, ok 降序)` 排序，失败的自动排后面。
 
+**「可用」有 6 小时时效**（`HEALTHY_MAX_AGE`）：`ok>0 且 fail<3 且 last_ok 在 6 小时内` 才算健康。只看历史计数会让死节点永远「健康」——12-28 记的 6 个节点到 12-30 全死，计数仍是 6，守护因此一直跳过补充，出口一断就再也恢复不了。
+
 **关键设计**
-- 切换顺序：先试池子里的节点（几秒），全失败才去抓新的（5 分钟）
-- **主动维护池子**：每轮检查时，如果池子里「表现良好」的节点少于 3 个（`MIN_HEALTHY`），后台线程主动抓一轮补充，**不等节点全死**。抓取间隔至少 30 分钟（`REFRESH_INTERVAL`），用 `--pool-only` 只入池不改配置，不影响正在用的代理
+- 切换顺序：一批最多 5 个候选节点一起写进配置（`urltest` 自己选最快的），**只重启一次内核**，全失败才去抓新的（约 4 分钟）。逐个试的代价是每换一个重启一次、最多等 90 秒，5 个试完用户已断网好几分钟
+- **按需补池子（2026-12-31 起）**：出口正常时**不抓节点**；出口真不通才走切换流程，候选全失败再去抓新的（约 4 分钟）。`maintain_pool()` 保留可手动调用，但 `check_once()` 不再在每轮检查时后台主动抓
 - 守护**不开**系统代理，只负责换节点和拉起进程
 - 拉起代理最多等 90 秒（冷启动可能超 30 秒）
 
-**为什么要有「主动维护」**：免费节点寿命短（实测上午 5/5 全通、下午 0/4），等它死了再抓要 5 分钟，这期间没网。提前备货才能做到「切换无痛」。
+**为什么不再「每轮主动维护」**：提前备货的想法没错，但开机触发一轮抓取 = 几百个探测子进程，整机被拖慢、连带 WorkBuddy 等应用启动超时（2026-12-31 实证）。改为出口真断时再补，代价只是断网后多等一次抓取。
+- 所有 `subprocess` 调用（`taskkill` / `curl` / `HiddifyCore.exe` / `python`）必须带 `creationflags=CREATE_NO_WINDOW`（代码里叫 `NO_WINDOW`）——守护由 `pythonw` 开机自启，无控制台，不加的话每个子进程各弹一个可见黑窗口，一轮抓取就是满屏终端
 
 ## 关键约束（踩过的坑）
 
@@ -113,6 +134,13 @@ python guardian.py once      # 只跑一轮（调试用）
 11. **沙箱内启动代理只能用 ShellExecute** —— `cscript run-hidden.vbs` 会被判 LOLBin 拦截；`subprocess.Popen` 加 `DETACHED_PROCESS` 会让进程卡在 2MB 内存、端口永不监听、日志不写。正解是 `ctypes.windll.shell32.ShellExecuteW(None, "open", EXE, "srun -c config.json", VPN, 0)`（SW_HIDE），2 秒端口就监听。用户自己双击 `start-vpn.bat` 不受此限（沙箱外 `reg add` 正常）
 12. **判断节点死活必须三层都测，缺一层就会误判** —— 顺序：① TCP 连接 → ② TLS 握手（`curl https://<域名>/`，看 `time_appconnect` 是否 >0）→ ③ 起临时实例请求 `cp.cloudflare.com/cdn-cgi/trace`，确认 `loc != CN`。只测 TCP 会把「TCP 通但 TLS 被阻断」的节点当活的；只凭 TCP 不通就判死，又会误杀「TLS 通但 TCP 探测被干扰」的节点。2026-12-25 实测 FreeSocks 两个节点：TCP 3/5、TLS 3/3、真出口 2/2 —— 三层结论完全不同
 13. **`subprocess` 调 `taskkill` 不要捕获输出** —— taskkill 输出是 GBK，`capture_output=True, text=True` 会抛 `UnicodeDecodeError`。用 `stdout=DEVNULL, stderr=DEVNULL`
+14. **沙箱里启动的代理会随会话结束被清掉** —— `ShellExecuteW` 能起来、能通，但会话一结束进程跟着消失。判断「用户能不能一直用」只能看他自己双击 `start-vpn.bat` 后的结果；沙箱内的验证只证明配置和节点是对的
+15. **`guardian.pid` 残留会永久挡住重启** —— 守护被强杀（会话结束、关机）后 pid 文件还在，旧版 `start-vpn.bat` 只判文件存在就跳过启动。现在加了 `tasklist` 查活，PID 不在就删文件重启
+16. **DNS 配置的两个坑（2026-12-30 实测，改之前先看）** —— ① `dns.servers` 里给 `udp` 类型的国内 DNS 加 `"detour": "direct"` 会 FATAL：`detour to an empty direct outbound makes no sense`，**不要加**；② 加 `https` 类型 DoH 且 `detour: "auto"` 时，**DoH 自己也要走代理**，节点全死 → DoH 失败 → 所有域名解析不了 → 比改之前更惨（实测 Google 从 204 变成 000）。**节点池健康时才允许上 remote DNS**；节点不可用时保持 `dns-direct` 单服务器
+17. **DNS 污染是「个别网站打不开」的常见根因** —— `config.json` 只有 `223.5.5.5` 时，境外域名解析被污染。验证方法：经代理查 DoH（`curl --proxy ... "https://1.1.1.1/dns-query?name=<域名>&type=A" -H "accept: application/dns-json"`），对比 `nslookup` 结果。真实 IP 与本地解析不一致即为污染
+18. **Cloudflare 站点会按 UA 拦截** —— curl 默认 UA 可能收到非标准状态码（实测 `66feng.com` 返回 `HTTP/1.1 443`，Server: cloudflare）。带浏览器 UA 重测即 200。**判断网站死活必须带 UA**，否则会把「UA 被拦」误判成「节点挂了」
+19. **ikuuu 登录态会失效** —— 日志出现 `[CONFIG] 未登录，无法应用订阅配置` 即需重新登录。登录成功后 token 的 `expiresAt` 会更新（实测从 1800167682 变 1801203472）。ikuuu 端口固定 `7890`，启动后自己设系统代理，**不要与 sing-box 同时开**
+20. **免费节点不是长期方案** —— 12-30 实测出口验证 0/32，全天无可用节点。要「长期稳定」必须用付费源（ikuuu）；sing-box 免费池只能当备用，且必须配守护
 
 ## 文件清单
 
@@ -125,6 +153,28 @@ python guardian.py once      # 只跑一轮（调试用）
 | `run-hidden.vbs` | 独立隐藏进程启动器 |
 | `watchdog.ps1` | 守护：代理挂了自动重启，连续失败自动取消系统代理 |
 | `README.md` | 完整使用说明 |
+
+**ikuuu（付费源，非本 skill 管理但排障必查）**
+
+| 项 | 值 |
+|---|---|
+| 程序 | `C:\Program Files\ikuuu_vpn\iKuuuVPN.exe` |
+| 端口 | `127.0.0.1:7890`（系统代理模式） |
+| 配置/日志 | `%APPDATA%\org.ikuuu\ikuuuvpn\`（`logs\` 下按启动时间命名） |
+| 登录态 | `flutter_secure_storage.dat`（加密，不可读）；看日志 `[AUTH] checkTokenStatus` 判断 |
+| 排障 | 日志出现 `未登录` → 需重新登录；`7890` 未监听 → 需点界面「连接」 |
+
+## 长期稳定方案（选型结论）
+
+**免费节点 + 守护 = 能用但不稳；付费机场 = 长期稳。** 两者不是替代关系，是主备关系。
+
+| 场景 | 推荐 | 理由 |
+|---|---|---|
+| 追求长期稳定 | **ikuuu 为主**，sing-box 备用 | 付费源不受免费节点寿命影响；12-30 实测免费池 0/32 全灭时 ikuuu 出口日本、Google 204/3s |
+| 没有付费账号 | sing-box + guardian 登录自启 | 能用，但节点寿命以小时计，全灭时要等 4 分钟补充 |
+| 临时应急 | ikuuu 或 PopVPN 任一 | 都在 7890 / 按需隧道，注意**同时只能开一个** |
+
+**守护持久化**：计划任务需要管理员权限（`Register-ScheduledTask` 会 `拒绝访问`），改用 `HKCU\...\Run` 登录启动项写 `pythonw.exe guardian.py run`。`guardian.py` 内部用绝对路径 `VPN = r"C:\Users\kuang\.workbuddy\vpn"`，不依赖工作目录，可直接启动。
 
 ## 参考
 
